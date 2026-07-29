@@ -1,0 +1,17 @@
+{
+  "name": "temp-share",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "build": "bun build --target=node --minify --outfile dist/temp-share.js server.js",
+    "start:build": "bun dist/temp-share.js"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.6",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1"
+  }
+}

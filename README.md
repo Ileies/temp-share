@@ -1,0 +1,85 @@
+# TempShare
+
+Minimalist Node.js/Express service for sharing files through expiring download links.
+
+## Live deployment
+
+Currently running at [pidiki.de](https://pidiki.de). This is temporary and may be taken down at any time.
+
+## Production build
+
+Build a small, minified bundle for the Bun runtime:
+
+```bash
+bun install
+bun run build
+```
+
+The resulting `dist/temp-share.js` contains the application and all npm
+dependencies. It can be copied to and run from a directory without
+`node_modules`:
+
+```bash
+mkdir temp-share-runtime
+cp dist/temp-share.js temp-share-runtime/
+cd temp-share-runtime
+PASSWORD='replace-this' bun temp-share.js
+```
+
+TempShare loads `.env` from the working directory and stores files in
+`./uploads` there. Set `UPLOAD_DIR=/absolute/path` to keep uploads elsewhere.
+
+## Development
+
+```bash
+bun install   # or: npm install
+bun run start # or: npm start
+```
+
+Password lives in `.env` (`PASSWORD=1234`), change it for production.
+
+## How it works
+
+- After login, a file is stored as `<expiresAt>_<token>_<originalname>` in `./uploads`, where `expiresAt` is the expiry timestamp chosen at upload time (not the upload time) and `token` is a 128-bit random value.
+- On upload you pick one of four expiry durations (1 hour, 1 day, 7 days, 30 days).
+- The download link only contains the token (`/download/<token>`) — no filename, no timestamp.
+- On download the filename is sent without the timestamp/token (`Content-Disposition: attachment; filename="<originalname>"`).
+- Once expired, a file is deleted on the next download attempt (HTTP 410) and additionally swept every 15 minutes in the background, even without a download attempt.
+- An in-memory index (`token -> {path, expiresAt, originalName, size}`) is rebuilt from the on-disk filenames at boot and kept in sync on every write/delete, so status checks and download lookups are O(1) instead of rescanning the directory per request.
+- If a file expires while a download is still reading it, deletion is deferred until that download finishes (tracked via a per-token active-download refcount).
+- Upload (multer diskStorage) and download (fs.createReadStream + Range support) stream directly to/from disk, nothing is buffered in RAM -> multi-GB files are not a problem.
+- Login sessions live only in RAM (no DB/Redis needed for a tool this small) -> restarting the server logs everyone out.
+- An upload directory size limit (`MAX_UPLOAD_DIR_SIZE_MB` in `.env`) disables the upload form and shows a notice once reached; the server also rejects uploads past the limit even if the client is bypassed.
+
+## Nginx configuration
+
+For large uploads/downloads to work through a reverse proxy, the following adjustments are needed (e.g. in a `location /` block or globally in the `server` block):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name upload.example.com;
+
+    # Remove the upload size limit (default is only 1MB)
+    client_max_body_size 0;
+
+    # Raise timeouts for very large/slow transfers
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    client_body_timeout 3600s;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Stream instead of buffering on disk/in RAM in nginx,
+        # important for multi-GB files (both up- and download)
+        proxy_request_buffering off;
+        proxy_buffering off;
+    }
+}
+```
