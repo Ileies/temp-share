@@ -43,6 +43,7 @@ Password lives in `.env` (`PASSWORD=1234`), change it for production.
 - After login, a file is stored as `<expiresAt>_<token>_<originalname>` in `./uploads`, where `expiresAt` is the expiry timestamp chosen at upload time (not the upload time) and `token` is a 128-bit random value.
 - On upload you pick one of four expiry durations (1 hour, 1 day, 7 days, 30 days).
 - The download link only contains the token (`/download/<token>`) — no filename, no timestamp.
+- Optional **short link** (checkbox on the upload form): the token is two English words (e.g. `apple-river`, drawn from a built-in list of 178 words), the link is `/<word>-<word>` and it is always valid for 10 minutes, regardless of the expiry select. It is meant to be typed on another device instead of sending a link. Downloads still require the login; opening a short link while signed out sends you to the login and then straight to the file. The word list is small on purpose, so short links are only as private as the password and the 10 minute window.
 - On download the filename is sent without the timestamp/token (`Content-Disposition: attachment; filename="<originalname>"`).
 - Once expired, a file is deleted on the next download attempt (HTTP 410) and additionally swept every 15 minutes in the background, even without a download attempt.
 - An in-memory index (`token -> {path, expiresAt, originalName, size}`) is rebuilt from the on-disk filenames at boot and kept in sync on every write/delete, so status checks and download lookups are O(1) instead of rescanning the directory per request.
