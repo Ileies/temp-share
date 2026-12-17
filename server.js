@@ -602,7 +602,6 @@ function sendErrorPage(res, status, title, message) {
   res.status(status).send(renderPage(`
     <h1>${escapeHtml(title)}</h1>
     <p class="notice">${escapeHtml(message)}</p>
-    <a href="/">Back to start</a>
   `));
 }
 
