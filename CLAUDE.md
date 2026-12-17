@@ -69,4 +69,4 @@ deployed via nginx, remember `client_max_body_size 0`, disabled proxy buffering,
 and long timeouts — all needed for large streamed uploads/downloads to work
 through the proxy.
 
-Currently live (temporarily) at `pidiki.de`.
+Currently live at `upload.ileies.de`, run by the `temp-share` bun service on the home server (`/var/www/temp-share`, config in the NixOS flake). Deploy by copying `server.js` there and restarting the unit.

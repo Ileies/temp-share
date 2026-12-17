@@ -4,7 +4,7 @@ Minimalist Node.js/Express service for sharing files through expiring download l
 
 ## Live deployment
 
-Currently running at [pidiki.de](https://pidiki.de). This is temporary and may be taken down at any time.
+Running at [upload.ileies.de](https://upload.ileies.de) as a systemd service on the home server (declared in the `temp-share` entry of the NixOS flake, behind nginx with no body size limit and no buffering for large files).
 
 ## Production build
 
