@@ -111,6 +111,8 @@ sweepExpiredFiles();
 const sessions = new Set();
 
 const app = express();
+// Behind nginx: needed so req.protocol is https in generated download links.
+app.set("trust proxy", 1);
 app.use(cookieParser());
 app.use(express.urlencoded({ extended: false }));
 
