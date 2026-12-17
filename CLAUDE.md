@@ -29,8 +29,10 @@ it directly); `bun run build` only produces a portable, dependency-free bundle f
 deployment. There is no client-side framework: the upload page's HTML/CSS/JS is
 generated inline as a template string in `renderPage()`/the `/` route handler.
 
-**Auth** is a shared password (`PASSWORD` in `.env`) guarding every route via
-`requireAuth`. Sessions are random tokens kept in an in-memory `Set` only, no
+**Auth** is a shared password (`PASSWORD` in `.env`) guarding the upload page and
+`/upload` via `requireAuth`. Downloads (`/download/:token` and the short links
+`/<word>-<word>`) deliberately need no login; short codes are protected by a per-IP
+limit on wrong guesses instead. Sessions are random tokens kept in an in-memory `Set` only, no
 DB/Redis, no persistence — restarting the process invalidates all sessions.
 
 **File index**: uploaded files are stored on disk as self-describing filenames,
