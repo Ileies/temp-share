@@ -24,8 +24,36 @@ const EXPIRY_OPTIONS = [
   { label: '30 days', seconds: 60 * 60 * 24 * 30 },
 ];
 
-const STORED_NAME_RE = /^(\d+)_([a-f0-9]{32})_(.+)$/;
-const TOKEN_RE = /^[a-f0-9]{32}$/;
+// Short links: two English words, valid for 10 minutes, meant to be typed on another device.
+const SHORT_EXPIRY_SECONDS = 10 * 60;
+const SHORT_WORDS = (
+  'apple arrow baker beach berry bird black blue boat bone book brave bread brick bridge brown cabin cake camel ' +
+  'candy cargo chair chalk charm cheese cherry chess cliff cloud clown coast cobra coral crane cream crown daisy ' +
+  'dance delta diary dream drum eagle earth easel elbow ember fable fairy farm feast fence ferry field flame ' +
+  'flint flute forest fox frog fruit giant glass globe goat gold grape grass green hawk heart hedge honey horse ' +
+  'house igloo image iron island ivory jacket jelly jewel juice jungle kite koala ladder lake lamp lemon light ' +
+  'lilac lion llama lunch magic mango maple marble melon mint mirror mouse music night noble north novel oasis ' +
+  'ocean olive onion orange otter owl paint panda paper peach pearl pepper piano pilot pizza planet plum polar ' +
+  'pond puppy queen quill rabbit radio rain raven river robin rocket rose sail salad sand seal shark sheep shell ' +
+  'silver sky snow solar spoon spring storm sugar sun swan table tiger toast tower train tulip turtle uncle ' +
+  'valley velvet violet water whale wheat willow window winter wolf yacht yellow zebra'
+).split(' ');
+
+const HEX_TOKEN = '[a-f0-9]{32}';
+const SHORT_TOKEN = '[a-z]+-[a-z]+';
+const STORED_NAME_RE = new RegExp(`^(\\d+)_(${HEX_TOKEN}|${SHORT_TOKEN})_(.+)$`);
+const TOKEN_RE = new RegExp(`^(?:${HEX_TOKEN}|${SHORT_TOKEN})$`);
+
+// Codes of short uploads that are still being received (not in `files` yet), so two
+// concurrent uploads can never draw the same words.
+const reservedTokens = new Set();
+
+function generateShortCode() {
+  for (;;) {
+    const code = `${SHORT_WORDS[crypto.randomInt(SHORT_WORDS.length)]}-${SHORT_WORDS[crypto.randomInt(SHORT_WORDS.length)]}`;
+    if (!files.has(code) && !reservedTokens.has(code)) return code;
+  }
+}
 
 function parseStoredName(entry) {
   const match = STORED_NAME_RE.exec(entry);
@@ -119,13 +147,22 @@ app.use(express.urlencoded({ extended: false }));
 function requireAuth(req, res, next) {
   const token = req.cookies[SESSION_COOKIE];
   if (token && sessions.has(token)) return next();
-  res.redirect('/login');
+  // Remember where the visitor was going, so a short link opened on a new device
+  // lands on the file after login instead of on the upload page.
+  const target = req.method === 'GET' && req.originalUrl !== '/' ? `?next=${encodeURIComponent(req.originalUrl)}` : '';
+  res.redirect('/login' + target);
+}
+
+// Only same-site paths, never "//host" or "/\host" style open redirects.
+function safeNext(value) {
+  return typeof value === 'string' && /^\/(?![/\\])/.test(value) ? value : '/';
 }
 
 app.get('/login', (req, res) => {
   res.send(renderPage(`
     <h1>Sign in</h1>
     <form method="POST" action="/login">
+      <input type="hidden" name="next" value="${escapeHtml(safeNext(req.query.next))}" />
       <div class="field">
         <label for="password">Password</label>
         <input type="password" id="password" name="password" autofocus required />
@@ -140,7 +177,7 @@ app.post('/login', (req, res) => {
     const token = crypto.randomBytes(32).toString('hex');
     sessions.add(token);
     res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax' });
-    return res.redirect('/');
+    return res.redirect(safeNext(req.body.next));
   }
   res.status(401).send(renderPage(`
     <h1>Sign in</h1>
@@ -176,6 +213,12 @@ app.get('/', requireAuth, (req, res) => {
         <label for="expiry-select">Expires after</label>
         <select id="expiry-select" name="expiresIn" ${full ? 'disabled' : ''}>${expiryOptions}</select>
       </div>
+      <div class="field">
+        <label class="check" for="short-check">
+          <input type="checkbox" id="short-check" ${full ? 'disabled' : ''} />
+          Short link: two easy words, valid for 10 minutes
+        </label>
+      </div>
       <button type="submit" disabled>Upload</button>
     </form>
     <progress id="progress" value="0" max="100" class="hidden"></progress>
@@ -193,6 +236,7 @@ app.get('/', requireAuth, (req, res) => {
       const dropZone = document.getElementById('drop-zone');
       const dropZoneText = document.getElementById('drop-zone-text');
       const expirySelect = document.getElementById('expiry-select');
+      const shortCheck = document.getElementById('short-check');
       const progress = document.getElementById('progress');
       const stats = document.getElementById('stats');
       const statPercent = document.getElementById('stat-percent');
@@ -207,6 +251,13 @@ app.get('/', requireAuth, (req, res) => {
       let isFull = false;
       let isUploading = false;
 
+      // A short link always lives 10 minutes, so the expiry choice does not apply to it.
+      function updateExpiryEnabled() {
+        expirySelect.disabled = isFull || isUploading || shortCheck.checked;
+      }
+
+      shortCheck.addEventListener('change', updateExpiryEnabled);
+
       function updateSubmitButton() {
         submitButton.disabled = isFull || isUploading || fileInput.files.length === 0;
       }
@@ -214,14 +265,16 @@ app.get('/', requireAuth, (req, res) => {
       function setUploading(uploading) {
         isUploading = uploading;
         fileInput.disabled = uploading || isFull;
-        expirySelect.disabled = uploading || isFull;
+        shortCheck.disabled = uploading || isFull;
+        updateExpiryEnabled();
         updateSubmitButton();
       }
 
       function applyFullState(full) {
         isFull = full;
         fileInput.disabled = full || isUploading;
-        expirySelect.disabled = full || isUploading;
+        shortCheck.disabled = full || isUploading;
+        updateExpiryEnabled();
         fullNotice.classList.toggle('hidden', !full);
         updateSubmitButton();
       }
@@ -307,7 +360,8 @@ app.get('/', requireAuth, (req, res) => {
 
         const xhr = new XMLHttpRequest();
         activeXhr = xhr;
-        xhr.open('POST', '/upload?expiresIn=' + encodeURIComponent(expirySelect.value));
+        const wantsShort = shortCheck.checked;
+        xhr.open('POST', '/upload?expiresIn=' + encodeURIComponent(expirySelect.value) + (wantsShort ? '&short=1' : ''));
         setUploading(true);
 
         progress.classList.remove('hidden');
@@ -378,6 +432,15 @@ app.get('/', requireAuth, (req, res) => {
           linkRow.className = 'link-row';
           linkRow.append(link, copyButton);
           resultCard.append(p, linkRow);
+          if (data.code) {
+            const codeEl = document.createElement('p');
+            codeEl.className = 'short-code';
+            codeEl.textContent = data.code;
+            const hint = document.createElement('p');
+            hint.className = 'short-hint';
+            hint.textContent = 'Open this on any device and sign in. Valid for 10 minutes.';
+            resultCard.append(codeEl, hint);
+          }
           result.append(resultCard);
           form.reset();
           setSelectedFile(null);
@@ -418,10 +481,14 @@ function resolveExpirySeconds(rawValue) {
 const storage = multer.diskStorage({
   destination: UPLOAD_DIR,
   filename(req, file, cb) {
-    req.expiresAt = Date.now() + resolveExpirySeconds(req.query.expiresIn) * 1000;
+    req.isShort = req.query.short === '1';
+    const expirySeconds = req.isShort ? SHORT_EXPIRY_SECONDS : resolveExpirySeconds(req.query.expiresIn);
+    req.expiresAt = Date.now() + expirySeconds * 1000;
     // 128 bit random token: the ONLY thing that ends up in the public download URL,
     // so the link itself leaks neither the original filename nor the expiry time.
-    req.downloadToken = crypto.randomBytes(16).toString('hex');
+    // Short links trade that for memorability (two words) and are only valid for 10 minutes.
+    req.downloadToken = req.isShort ? generateShortCode() : crypto.randomBytes(16).toString('hex');
+    if (req.isShort) reservedTokens.add(req.downloadToken);
     req.safeName = sanitizeFilename(file.originalname);
     const storedName = `${req.expiresAt}_${req.downloadToken}_${req.safeName}`;
     req.uploadFilePath = path.join(UPLOAD_DIR, storedName);
@@ -442,6 +509,8 @@ function rejectIfFull(req, res, next) {
 // Must be registered before multer starts writing, so it's ready to catch a 'close'
 // that fires mid-stream.
 function cleanupOnAbort(req, res, next) {
+  // Release the reserved short code once the request is over (success, abort or error).
+  res.on('close', () => reservedTokens.delete(req.downloadToken));
   req.on('close', () => {
     if (!req.complete && req.uploadFilePath) fs.unlink(req.uploadFilePath, () => {});
   });
@@ -451,11 +520,19 @@ function cleanupOnAbort(req, res, next) {
 app.post('/upload', requireAuth, rejectIfFull, cleanupOnAbort, upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).send('No file received.');
   addFile(req.downloadToken, req.file.path, req.expiresAt, req.file.originalname, req.file.size);
-  const downloadUrl = `${req.protocol}://${req.get('host')}/download/${req.downloadToken}`;
-  res.json({ downloadUrl, originalName: req.file.originalname });
+  const base = `${req.protocol}://${req.get('host')}`;
+  if (req.isShort) {
+    return res.json({ downloadUrl: `${base}/${req.downloadToken}`, code: req.downloadToken, originalName: req.file.originalname });
+  }
+  res.json({ downloadUrl: `${base}/download/${req.downloadToken}`, originalName: req.file.originalname });
 });
 
-app.get('/download/:token', requireAuth, (req, res) => {
+app.get('/download/:token', requireAuth, serveDownload);
+// Short links live at the root (/apple-river). The pattern only matches "word-word", so
+// /login, /status and unknown paths are untouched.
+app.get('/:token([a-z]+-[a-z]+)', requireAuth, serveDownload);
+
+function serveDownload(req, res) {
   const token = req.params.token;
   if (!TOKEN_RE.test(token)) return res.status(400).send('Invalid link.');
 
@@ -493,7 +570,7 @@ app.get('/download/:token', requireAuth, (req, res) => {
   });
   stream.on('close', () => endDownload(token, file.path));
   stream.pipe(res);
-});
+}
 
 // Catches busboy/multer errors (e.g. a stream cut short by an aborted upload).
 // cleanupOnAbort already deletes the partial file via req.complete; this just
@@ -657,6 +734,10 @@ function renderPage(body) {
     font-size: 0.9rem;
   }
   .result-card p { margin: 0 0 0.6rem; }
+  label.check { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; color: inherit; font-size: 0.95rem; }
+  label.check input { width: 1.1rem; height: 1.1rem; margin: 0; }
+  .result-card p.short-code { font-size: 1.6rem; font-weight: 700; letter-spacing: 0.02em; margin: 0.8rem 0 0.2rem; }
+  .result-card p.short-hint { font-size: 0.85rem; color: var(--muted); margin: 0; }
   .link-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
   .link-row a { color: var(--primary); word-break: break-all; flex: 1; min-width: 0; }
   .hidden { display: none !important; }
