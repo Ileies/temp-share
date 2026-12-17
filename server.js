@@ -552,22 +552,22 @@ function recordMiss(ip) {
 
 function serveDownload(req, res) {
   const token = req.params.token;
-  if (!TOKEN_RE.test(token)) return res.status(400).send('Invalid link.');
+  if (!TOKEN_RE.test(token)) return sendErrorPage(res, 400, 'Invalid link', 'This link is not valid. Check that it was copied completely.');
 
   const isShortToken = !/^[a-f0-9]{32}$/.test(token);
   if (isShortToken && missesExceeded(req.ip)) {
-    return res.status(429).send('Too many wrong codes. Try again in a few minutes.');
+    return sendErrorPage(res, 429, 'Too many wrong codes', 'Please try again in a few minutes.');
   }
 
   const file = files.get(token);
   if (!file) {
     if (isShortToken) recordMiss(req.ip);
-    return res.status(404).send('File not found.');
+    return sendErrorPage(res, 404, 'File not found', 'There is no file for this link. It may have expired and been deleted, or the code was typed wrong.');
   }
 
   if (Date.now() > file.expiresAt) {
     removeFile(token);
-    return res.status(410).send('This link has expired.');
+    return sendErrorPage(res, 410, 'Link expired', 'This link has expired and the file is gone. Ask for a new one.');
   }
 
   res.setHeader('Content-Disposition', `attachment; filename="${file.originalName}"`);
@@ -597,6 +597,19 @@ function serveDownload(req, res) {
   stream.on('close', () => endDownload(token, file.path));
   stream.pipe(res);
 }
+
+function sendErrorPage(res, status, title, message) {
+  res.status(status).send(renderPage(`
+    <h1>${escapeHtml(title)}</h1>
+    <p class="notice">${escapeHtml(message)}</p>
+    <a href="/">Back to start</a>
+  `));
+}
+
+// Any other path: a friendly page instead of Express's bare "Cannot GET /...".
+app.use((req, res) => {
+  sendErrorPage(res, 404, 'Page not found', 'There is nothing at this address.');
+});
 
 // Catches busboy/multer errors (e.g. a stream cut short by an aborted upload).
 // cleanupOnAbort already deletes the partial file via req.complete; this just
