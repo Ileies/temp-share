@@ -36,10 +36,16 @@ generated inline as a template string in `renderPage()`/the `/` route handler.
 limit on wrong guesses instead. Sessions are random tokens kept in an in-memory `Set` only, no
 DB/Redis, no persistence — restarting the process invalidates all sessions.
 
+**Short links for existing uploads** (`createShortAlias`, `POST /short/:token`) are
+hard links to the original file named `<expiresAt>_<word-word>_<name>`, so they load
+at boot like any other file. Hard links share an inode, which is why entries carry
+`counted`: only the first name of an inode adds to `totalSize`, and removing an alias
+unlinks only its own name.
+
 **File index**: uploaded files are stored on disk as self-describing filenames,
 `<expiresAt>_<token>_<originalName>`, and there is no separate metadata DB. On boot,
 `loadExistingFilesSync()` parses `UPLOAD_DIR` and rebuilds an in-memory
-`token -> {path, expiresAt, originalName, size}` map (`files`), which is then kept
+`token -> {path, expiresAt, originalName, size, counted}` map (`files`), which is then kept
 in sync on every write/delete so requests are O(1) instead of re-scanning the
 directory. `totalSize` is tracked the same way to answer `/status` (used by the
 frontend to disable uploads once `MAX_UPLOAD_DIR_SIZE_MB` is reached) without a
