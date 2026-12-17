@@ -147,22 +147,13 @@ app.use(express.urlencoded({ extended: false }));
 function requireAuth(req, res, next) {
   const token = req.cookies[SESSION_COOKIE];
   if (token && sessions.has(token)) return next();
-  // Remember where the visitor was going, so a short link opened on a new device
-  // lands on the file after login instead of on the upload page.
-  const target = req.method === 'GET' && req.originalUrl !== '/' ? `?next=${encodeURIComponent(req.originalUrl)}` : '';
-  res.redirect('/login' + target);
-}
-
-// Only same-site paths, never "//host" or "/\host" style open redirects.
-function safeNext(value) {
-  return typeof value === 'string' && /^\/(?![/\\])/.test(value) ? value : '/';
+  res.redirect('/login');
 }
 
 app.get('/login', (req, res) => {
   res.send(renderPage(`
     <h1>Sign in</h1>
     <form method="POST" action="/login">
-      <input type="hidden" name="next" value="${escapeHtml(safeNext(req.query.next))}" />
       <div class="field">
         <label for="password">Password</label>
         <input type="password" id="password" name="password" autofocus required />
@@ -177,7 +168,7 @@ app.post('/login', (req, res) => {
     const token = crypto.randomBytes(32).toString('hex');
     sessions.add(token);
     res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax' });
-    return res.redirect(safeNext(req.body.next));
+    return res.redirect('/');
   }
   res.status(401).send(renderPage(`
     <h1>Sign in</h1>
