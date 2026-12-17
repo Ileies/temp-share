@@ -75,26 +75,31 @@ const pendingDeletes = new Set(); // filePaths
 
 function loadExistingFilesSync() {
   // Runs once before app.listen(), so blocking here has no effect on request handling.
+  const seenInodes = new Set();
   for (const entry of fs.readdirSync(UPLOAD_DIR)) {
     const parsed = parseStoredName(entry);
     if (!parsed) continue;
     const filePath = path.join(UPLOAD_DIR, entry);
-    const size = fs.statSync(filePath).size;
-    files.set(parsed.token, { path: filePath, expiresAt: parsed.expiresAt, originalName: parsed.originalName, size });
-    totalSize += size;
+    const stat = fs.statSync(filePath);
+    // A short link made for an existing upload is a hard link to the same data (same
+    // inode), so only the first name counts towards the used size.
+    const counted = !seenInodes.has(stat.ino);
+    seenInodes.add(stat.ino);
+    files.set(parsed.token, { path: filePath, expiresAt: parsed.expiresAt, originalName: parsed.originalName, size: stat.size, counted });
+    if (counted) totalSize += stat.size;
   }
 }
 
-function addFile(token, filePath, expiresAt, originalName, size) {
-  files.set(token, { path: filePath, expiresAt, originalName, size });
-  totalSize += size;
+function addFile(token, filePath, expiresAt, originalName, size, counted = true) {
+  files.set(token, { path: filePath, expiresAt, originalName, size, counted });
+  if (counted) totalSize += size;
 }
 
 async function removeFile(token) {
   const file = files.get(token);
   if (!file) return;
   files.delete(token);
-  totalSize -= file.size;
+  if (file.counted) totalSize -= file.size;
 
   if (activeDownloads.get(token) > 0) {
     pendingDeletes.add(file.path);
@@ -330,6 +335,72 @@ app.get('/', requireAuth, (req, res) => {
         return m + 'm ' + s + 's';
       }
 
+      function buildLinkRow(url) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.textContent = url;
+        const copyButton = document.createElement('button');
+        copyButton.type = 'button';
+        copyButton.className = 'secondary copy-button';
+        copyButton.textContent = 'Copy';
+        copyButton.addEventListener('click', () => {
+          navigator.clipboard.writeText(url).then(() => {
+            copyButton.textContent = 'Copied!';
+            setTimeout(() => { copyButton.textContent = 'Copy'; }, 1500);
+          });
+        });
+        const row = document.createElement('div');
+        row.className = 'link-row';
+        row.append(link, copyButton);
+        return row;
+      }
+
+      // The short address is what gets typed on the other device, so show it big.
+      function appendShortInfo(card, code, minutes) {
+        const codeEl = document.createElement('p');
+        codeEl.className = 'short-code';
+        codeEl.textContent = location.host + '/' + code;
+        const hint = document.createElement('p');
+        hint.className = 'short-hint';
+        hint.textContent = 'Type this address on any device, no login needed. Valid for ' + minutes + ' minutes.';
+        card.append(codeEl, hint);
+      }
+
+      // For a file that already has a normal link: adds a short link without uploading again.
+      function buildShortButton(card, token) {
+        const wrap = document.createElement('div');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        const idleText = 'Generate short link (10 minutes)';
+        button.textContent = idleText;
+        const problem = document.createElement('p');
+        problem.className = 'notice hidden';
+        wrap.append(button, problem);
+
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          button.textContent = 'Generating...';
+          problem.classList.add('hidden');
+          try {
+            const res = await fetch('/short/' + encodeURIComponent(token), { method: 'POST' });
+            // A signed-out session is redirected to the login page, which is not JSON.
+            if (res.redirected) throw new Error('Your session expired. Reload the page and sign in again.');
+            if (!res.ok) throw new Error(await res.text());
+            const data = await res.json();
+            wrap.remove();
+            card.append(buildLinkRow(data.downloadUrl));
+            appendShortInfo(card, data.code, Math.max(1, Math.round((data.expiresAt - Date.now()) / 60000)));
+          } catch (err) {
+            problem.textContent = err.message || 'Could not create a short link.';
+            problem.classList.remove('hidden');
+            button.disabled = false;
+            button.textContent = idleText;
+          }
+        });
+        return wrap;
+      }
+
       let activeXhr = null;
 
       function resetUploadUi() {
@@ -404,33 +475,13 @@ app.get('/', requireAuth, (req, res) => {
           result.innerHTML = '';
           const p = document.createElement('p');
           p.textContent = 'Upload complete: ' + data.originalName;
-          const link = document.createElement('a');
-          link.href = data.downloadUrl;
-          link.textContent = data.downloadUrl;
-          const copyButton = document.createElement('button');
-          copyButton.type = 'button';
-          copyButton.className = 'secondary copy-button';
-          copyButton.textContent = 'Copy';
-          copyButton.addEventListener('click', () => {
-            navigator.clipboard.writeText(data.downloadUrl).then(() => {
-              copyButton.textContent = 'Copied!';
-              setTimeout(() => { copyButton.textContent = 'Copy'; }, 1500);
-            });
-          });
           const resultCard = document.createElement('div');
           resultCard.className = 'result-card';
-          const linkRow = document.createElement('div');
-          linkRow.className = 'link-row';
-          linkRow.append(link, copyButton);
-          resultCard.append(p, linkRow);
+          resultCard.append(p, buildLinkRow(data.downloadUrl));
           if (data.code) {
-            const codeEl = document.createElement('p');
-            codeEl.className = 'short-code';
-            codeEl.textContent = data.code;
-            const hint = document.createElement('p');
-            hint.className = 'short-hint';
-            hint.textContent = 'Type this address on any device, no login needed. Valid for 10 minutes.';
-            resultCard.append(codeEl, hint);
+            appendShortInfo(resultCard, data.code, 10);
+          } else if (data.token) {
+            resultCard.append(buildShortButton(resultCard, data.token));
           }
           result.append(resultCard);
           form.reset();
@@ -515,7 +566,50 @@ app.post('/upload', requireAuth, rejectIfFull, cleanupOnAbort, upload.single('fi
   if (req.isShort) {
     return res.json({ downloadUrl: `${base}/${req.downloadToken}`, code: req.downloadToken, originalName: req.file.originalname });
   }
-  res.json({ downloadUrl: `${base}/download/${req.downloadToken}`, originalName: req.file.originalname });
+  res.json({ downloadUrl: `${base}/download/${req.downloadToken}`, token: req.downloadToken, originalName: req.file.originalname });
+});
+
+// Adds a short link to a file that already has a normal link. The short code is a hard link
+// to the same data, so it costs no disk space, survives a restart like any other short link,
+// and removing it never touches the original. It never outlives the original either.
+const shortAliases = new Map(); // normal token -> short code
+
+async function createShortAlias(token) {
+  const file = files.get(token);
+  if (!file || Date.now() > file.expiresAt) return null;
+
+  const existing = files.get(shortAliases.get(token));
+  if (existing && Date.now() < existing.expiresAt) return { code: shortAliases.get(token), expiresAt: existing.expiresAt };
+
+  const code = generateShortCode();
+  reservedTokens.add(code);
+  const expiresAt = Math.min(Date.now() + SHORT_EXPIRY_SECONDS * 1000, file.expiresAt);
+  const aliasPath = path.join(UPLOAD_DIR, `${expiresAt}_${code}_${sanitizeFilename(file.originalName)}`);
+  try {
+    await fsp.link(file.path, aliasPath);
+    addFile(code, aliasPath, expiresAt, file.originalName, file.size, false);
+  } finally {
+    reservedTokens.delete(code);
+  }
+  shortAliases.set(token, code);
+  return { code, expiresAt };
+}
+
+app.post('/short/:token', requireAuth, async (req, res) => {
+  const token = req.params.token;
+  if (!new RegExp(`^${HEX_TOKEN}$`).test(token)) return res.status(400).send('Invalid link.');
+  try {
+    const alias = await createShortAlias(token);
+    if (!alias) return res.status(404).send('This file is no longer available.');
+    res.json({
+      downloadUrl: `${req.protocol}://${req.get('host')}/${alias.code}`,
+      code: alias.code,
+      expiresAt: alias.expiresAt,
+    });
+  } catch (err) {
+    console.error('short link failed', err);
+    res.status(500).send('Could not create a short link.');
+  }
 });
 
 // Downloads need no login: the link itself is the secret. Only uploading is password protected.
