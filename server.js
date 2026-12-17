@@ -438,7 +438,7 @@ app.get('/', requireAuth, (req, res) => {
             codeEl.textContent = data.code;
             const hint = document.createElement('p');
             hint.className = 'short-hint';
-            hint.textContent = 'Open this on any device and sign in. Valid for 10 minutes.';
+            hint.textContent = 'Type this address on any device, no login needed. Valid for 10 minutes.';
             resultCard.append(codeEl, hint);
           }
           result.append(resultCard);
@@ -527,17 +527,52 @@ app.post('/upload', requireAuth, rejectIfFull, cleanupOnAbort, upload.single('fi
   res.json({ downloadUrl: `${base}/download/${req.downloadToken}`, originalName: req.file.originalname });
 });
 
-app.get('/download/:token', requireAuth, serveDownload);
+// Downloads need no login: the link itself is the secret. Only uploading is password protected.
+app.get('/download/:token', serveDownload);
 // Short links live at the root (/apple-river). The pattern only matches "word-word", so
 // /login, /status and unknown paths are untouched.
-app.get('/:token([a-z]+-[a-z]+)', requireAuth, serveDownload);
+app.get('/:token([a-z]+-[a-z]+)', serveDownload);
+
+// Short codes are easy to guess (about 31k combinations), so without a login each client
+// gets a limited number of wrong guesses per window. The 128 bit links need no such limit.
+const MISS_LIMIT = 20;
+const MISS_WINDOW_MS = 10 * 60 * 1000;
+const misses = new Map(); // ip -> { count, resetAt }
+
+function missesExceeded(ip) {
+  const entry = misses.get(ip);
+  if (!entry) return false;
+  if (Date.now() > entry.resetAt) {
+    misses.delete(ip);
+    return false;
+  }
+  return entry.count >= MISS_LIMIT;
+}
+
+function recordMiss(ip) {
+  if (misses.size > 1000) {
+    const now = Date.now();
+    for (const [key, value] of misses) if (now > value.resetAt) misses.delete(key);
+  }
+  const entry = misses.get(ip);
+  if (entry && Date.now() <= entry.resetAt) entry.count++;
+  else misses.set(ip, { count: 1, resetAt: Date.now() + MISS_WINDOW_MS });
+}
 
 function serveDownload(req, res) {
   const token = req.params.token;
   if (!TOKEN_RE.test(token)) return res.status(400).send('Invalid link.');
 
+  const isShortToken = !/^[a-f0-9]{32}$/.test(token);
+  if (isShortToken && missesExceeded(req.ip)) {
+    return res.status(429).send('Too many wrong codes. Try again in a few minutes.');
+  }
+
   const file = files.get(token);
-  if (!file) return res.status(404).send('File not found.');
+  if (!file) {
+    if (isShortToken) recordMiss(req.ip);
+    return res.status(404).send('File not found.');
+  }
 
   if (Date.now() > file.expiresAt) {
     removeFile(token);
